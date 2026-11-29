@@ -42,6 +42,15 @@ fi
 
 command -v docker >/dev/null 2>&1 || fail "docker is required"
 
+log "Checking NVIDIA catalog default and reverse-proxy override"
+docker run --rm --entrypoint /opt/fcc-tools/free-claude-code/bin/python "${IMAGE}" \
+  -c 'from free_claude_code.config.provider_catalog import PROVIDER_CATALOG; assert PROVIDER_CATALOG["nvidia_nim"].default_base_url == "https://integrate.api.nvidia.com/v1"' \
+  || fail "NVIDIA default base URL changed"
+docker run --rm -e FCC_NVIDIA_NIM_BASE_URL=http://limiter:8000/v1 \
+  --entrypoint /opt/fcc-tools/free-claude-code/bin/python "${IMAGE}" \
+  -c 'from free_claude_code.config.provider_catalog import PROVIDER_CATALOG; assert PROVIDER_CATALOG["nvidia_nim"].default_base_url == "http://limiter:8000/v1"' \
+  || fail "NVIDIA reverse-proxy override failed"
+
 MODEL_TO_TEST="${DEFAULT_MODEL}"
 MODEL_WAS_OVERRIDDEN=0
 if [[ -n "${MODEL:-}" ]]; then
@@ -126,5 +135,7 @@ if [[ -n "${TOKEN}" ]]; then
   done
   [[ "${ready}" == 1 ]] || fail "Authenticated proxy did not recover after restart"
 fi
+
+bash "$(dirname "$0")/smoke-nim-route.sh" "${IMAGE}" || fail "NVIDIA reverse-proxy request smoke test failed"
 
 log "PASS: ${IMAGE}"

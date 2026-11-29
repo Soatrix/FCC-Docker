@@ -11,6 +11,7 @@ services:
       FCC_OPEN_BROWSER: "false"
       FCC_PROXY_TOKEN: ${FCC_PROXY_TOKEN:-}
       NVIDIA_NIM_API_KEY: ${NVIDIA_NIM_API_KEY:?required}
+      FCC_NVIDIA_NIM_BASE_URL: ${FCC_NVIDIA_NIM_BASE_URL:-}
       MODEL: ${MODEL:-nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b}
     expose:
       - "8082"

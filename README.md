@@ -60,6 +60,20 @@ GitHub Actions:
 
 `GITHUB_TOKEN` is provided automatically for GHCR pushes and upstream PR creation. No NVIDIA key, proxy token, or model credential is ever written into a Dockerfile, image layer, or repository file.
 
+## Optional central NVIDIA rate limiter
+
+For the existing Soatrix Paperclip ACP/Claude installation, deploy [Soatrix/nvidia-api-rate-limiter](https://github.com/Soatrix/nvidia-api-rate-limiter) as a separate private-network service, one replica, no public port. This image adds an opt-in base URL override to FCC's built-in NVIDIA provider without changing model IDs or Anthropic protocol translation. Leave it unset to retain direct NVIDIA access.
+
+FCC environment only:
+```dotenv
+FCC_NVIDIA_NIM_BASE_URL=http://soatrix-ai_nvidia-limiter:8000/v1
+NVIDIA_NIM_API_KEY=<limiter RATE_LIMIT_PROXY_TOKEN>
+```
+
+Use the actual internal service DNS name. Unset NVIDIA_NIM_PROXY (it is a forward proxy, not the API base). Move the actual NVIDIA key to the limiter's environment; remove it from FCC's environment and persisted managed config. Keep FCC_PROXY_TOKEN, Paperclip's existing internal relay, managed Anthropic connection and model assignments unchanged. Verify limiter health and counters before enabling agent work. Do not expose either service publicly. See the limiter's README for queue/retry and rollout details. No automatic production deployment is required.
+
+The build checks that the upstream catalog still has the expected hard-coded NVIDIA URL; an upstream change fails the build until reviewed. The image's smoke test checks default and override URLs. This is an FCC-Docker compatibility patch, not an upstream FCC configuration feature.
+
 ## Initial setup
 
 1. **Create the GHCR package by pushing the first image.** Log in to GHCR, then run:
