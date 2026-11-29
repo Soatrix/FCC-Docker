@@ -39,6 +39,11 @@ RUN set -eu; \
     test -x /usr/local/bin/fcc-doctor; \
     mkdir -p /root/.fcc
 
+COPY docker/fcc/patch-nim-base.py /usr/local/lib/patch-nim-base.py
+RUN /opt/fcc-tools/free-claude-code/bin/python /usr/local/lib/patch-nim-base.py \
+ && /opt/fcc-tools/free-claude-code/bin/python -c 'from free_claude_code.config.provider_catalog import PROVIDER_CATALOG; assert PROVIDER_CATALOG["nvidia_nim"].default_base_url == "https://integrate.api.nvidia.com/v1"' \
+ && FCC_NVIDIA_NIM_BASE_URL=http://limiter:8000/v1 /opt/fcc-tools/free-claude-code/bin/python -c 'from free_claude_code.config.provider_catalog import PROVIDER_CATALOG; assert PROVIDER_CATALOG["nvidia_nim"].default_base_url == "http://limiter:8000/v1"'
+
 COPY docker/fcc/entrypoint.py /usr/local/lib/fcc-entrypoint.py
 EXPOSE 8082
 
