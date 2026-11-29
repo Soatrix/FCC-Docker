@@ -136,4 +136,6 @@ if [[ -n "${TOKEN}" ]]; then
   [[ "${ready}" == 1 ]] || fail "Authenticated proxy did not recover after restart"
 fi
 
+bash "$(dirname "$0")/smoke-nim-route.sh" "${IMAGE}" || fail "NVIDIA reverse-proxy request smoke test failed"
+
 log "PASS: ${IMAGE}"
