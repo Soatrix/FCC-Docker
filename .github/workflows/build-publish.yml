@@ -36,7 +36,7 @@ permissions:
 
 jobs:
   build-publish:
-    name: Build, smoke-test, publish, deploy
+    name: Build, smoke-test and publish
     runs-on: ubuntu-latest
     outputs:
       image_tag: ${{ steps.config.outputs.image_tag }}
@@ -52,8 +52,6 @@ jobs:
         env:
           INPUT_FCC_VERSION: ${{ inputs.fcc_version || '' }}
           INPUT_PUBLISH_LATEST: ${{ inputs.publish_latest }}
-          INPUT_DEPLOY: ${{ inputs.deploy }}
-          DEPLOY_ON_PUBLISH: ${{ vars.DEPLOY_ON_PUBLISH }}
         run: |
           set -euo pipefail
 
@@ -93,13 +91,6 @@ jobs:
             publish_latest=true
           fi
 
-          deploy=false
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            if is_true "${INPUT_DEPLOY}"; then deploy=true; fi
-          elif [[ "${GITHUB_EVENT_NAME}" == "push" ]] && is_true "${DEPLOY_ON_PUBLISH}"; then
-            deploy=true
-          fi
-
           {
             printf 'version=%s\n' "${version}"
             printf 'image_repo=%s\n' "${image_repo}"
@@ -107,7 +98,6 @@ jobs:
             printf 'image_ref=%s\n' "${sha_image}"
             printf 'version_image=%s\n' "${version_image}"
             printf 'short_sha=%s\n' "${short_sha}"
-            printf 'deploy=%s\n' "${deploy}"
             printf 'source_url=https://github.com/%s\n' "${GITHUB_REPOSITORY}"
             printf 'tags<<EOF\n'
             printf '%s\n' "${version_image}" "${sha_image}"
@@ -204,19 +194,42 @@ jobs:
           printf 'image_tag=%s\n' "${IMAGE_TAG}" >> "${GITHUB_OUTPUT}"
           printf 'image_ref=%s\n' "${IMAGE_REF}" >> "${GITHUB_OUTPUT}"
 
-      - name: Mask EasyPanel deployment URL
-        if: ${{ success() && github.event_name != 'pull_request' && steps.config.outputs.deploy == 'true' }}
+  deploy:
+    needs: build-publish
+    if: github.repository == 'Soatrix/FCC-Docker' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy && inputs.fcc_version == ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Promote qualified FCC image and request deployment
         env:
-          EASYPANEL_DEPLOY_URL: ${{ secrets.EASYPANEL_DEPLOY_URL }}
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.build-publish.outputs.digest }}
+          DEPLOY_IMAGE: ${{ vars.EASYPANEL_DEPLOY_IMAGE }}
+          WEBHOOK: ${{ secrets.EASYPANEL_DEPLOY_WEBHOOK }}
         run: |
-          if [[ -n "${EASYPANEL_DEPLOY_URL:-}" ]]; then
-            printf '::add-mask::%s\n' "${EASYPANEL_DEPLOY_URL}"
-          fi
-
-      - name: Trigger EasyPanel redeployment
-        if: ${{ success() && github.event_name != 'pull_request' && steps.config.outputs.deploy == 'true' }}
-        env:
-          IMAGE_TAG: ${{ steps.config.outputs.image_tag }}
-          EASYPANEL_DEPLOY_URL: ${{ secrets.EASYPANEL_DEPLOY_URL }}
-          EASYPANEL_DEPLOY_METHOD: ${{ vars.EASYPANEL_DEPLOY_METHOD || 'POST' }}
-        run: bash scripts/deploy.sh "${IMAGE_TAG}"
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]] || { echo "Superseded revision; skipping deployment"; exit 0; }
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Missing published image digest"; exit 1; }
+          [[ "$DEPLOY_IMAGE" == ghcr.io/soatrix/free-claude-code:qualified ]] || { echo "::error::Confirm EasyPanel uses ghcr.io/soatrix/free-claude-code:qualified by setting EASYPANEL_DEPLOY_IMAGE"; exit 1; }
+          [[ "$WEBHOOK" == https://* ]] || { echo "::error::Missing HTTPS deployment webhook"; exit 1; }
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/build-publish.yml/runs?head_sha=$GITHUB_SHA&per_page=100" --jq '.workflow_runs[].id')
+          for id in $runs; do
+            previous=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=all&per_page=100" --jq '.jobs[] | select(.name == "deploy" and .conclusion == "success") | .id')
+            [[ -z "$previous" ]] || { echo "Deployment already accepted for this revision"; exit 0; }
+          done
+          docker buildx imagetools create --prefer-index=false --tag "$DEPLOY_IMAGE" "ghcr.io/soatrix/free-claude-code@$DIGEST"
+          actual=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$DEPLOY_IMAGE" | jq -er .digest)
+          [[ "$actual" == "$DIGEST" ]] || { echo "::error::Qualified image digest mismatch"; exit 1; }
+          code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 60 --proto '=https' --request POST "$WEBHOOK" 2>/dev/null) || { echo "::error::Webhook outcome unknown; inspect EasyPanel before retrying"; exit 1; }
+          [[ "$code" =~ ^2[0-9][0-9]$ ]] || { echo "::error::EasyPanel returned HTTP $code"; exit 1; }
+          echo "Deployment accepted; verify running image and health in EasyPanel."
