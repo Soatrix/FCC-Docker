@@ -44,10 +44,14 @@ RUN /opt/fcc-tools/free-claude-code/bin/python /usr/local/lib/patch-nim-base.py 
  && /opt/fcc-tools/free-claude-code/bin/python -c 'from free_claude_code.config.provider_catalog import PROVIDER_CATALOG; assert PROVIDER_CATALOG["nvidia_nim"].default_base_url == "https://integrate.api.nvidia.com/v1"' \
  && FCC_NVIDIA_NIM_BASE_URL=http://limiter:8000/v1 /opt/fcc-tools/free-claude-code/bin/python -c 'from free_claude_code.config.provider_catalog import PROVIDER_CATALOG; assert PROVIDER_CATALOG["nvidia_nim"].default_base_url == "http://limiter:8000/v1"'
 
+COPY docker/fcc/patch-owner-handover.py /usr/local/lib/patch-owner-handover.py
+RUN /opt/fcc-tools/free-claude-code/bin/python /usr/local/lib/patch-owner-handover.py
+
 COPY docker/fcc/entrypoint.py /usr/local/lib/fcc-entrypoint.py
 EXPOSE 8082
+STOPSIGNAL SIGTERM
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
   CMD python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:"+os.environ.get("PORT","8082")+"/health", timeout=4).close()'
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/fcc-tools/free-claude-code/bin/python", "/usr/local/lib/fcc-entrypoint.py"]
