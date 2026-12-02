@@ -12,6 +12,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 TOKEN = "smoke-limiter-token"
 
+# Port the mock listens on; overridden by tests to avoid colliding with any
+# unrelated listener already bound to the default 8000.
+PORT = int(os.environ.get("NIM_PORT", "8000"))
+
 # When "1", the mock returns HTTP 429 for every chat/completions request
 # instead of a normal completion. Used by regression tests only.
 FORCE_429 = os.environ.get("NIM_FORCE_429") == "1"
@@ -99,4 +103,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
