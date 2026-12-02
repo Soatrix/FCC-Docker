@@ -3,6 +3,16 @@ services:
     image: ghcr.io/soatrix/free-claude-code:${FCC_IMAGE_TAG:-latest}
     pull_policy: always
     restart: unless-stopped
+    stop_grace_period: 90s
+    deploy:
+      replicas: 1
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: pause
+      rollback_config:
+        parallelism: 1
+        order: stop-first
     environment:
       HOST: 0.0.0.0
       PORT: 8082

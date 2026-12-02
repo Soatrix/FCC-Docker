@@ -6,7 +6,7 @@ This guide supports a standalone FCC App service or the combined Paperclip + FCC
 
 1. In the same EasyPanel project as Paperclip, create an **App** service named `fcc`.
 2. Source: GitHub, `Soatrix/FCC-Docker`, branch `main`, build path `/` (repository root). Builder: Dockerfile, path `docker/fcc/Dockerfile`. Leave the startup command unchanged (`fcc-server`). Alternatively select Docker Image and use a published `ghcr.io/soatrix/free-claude-code:<tag>`.
-3. Add a persistent Volume mount at `/root/.fcc` (e.g. `fcc-config`). Use one FCC replica per config volume.
+3. Add a persistent Volume mount at `/root/.fcc` (e.g. `fcc-config`). Use one FCC replica per config volume. Configure the App's Docker Swarm update **and rollback** order as `stop-first` and a 90-second stop grace period. A shared FCC config/database is single-owner; never use start-first or multiple replicas against it. Standalone App settings are managed by EasyPanel and are not inherited from this repository's Compose files.
 4. In the FCC service environment, set `NVIDIA_NIM_API_KEY` to your own key, `MODEL=nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b` (or another supported model), and optionally `FCC_PROXY_TOKEN` to a random token (`openssl rand -hex 32`). The image binds `0.0.0.0:8082`, disables automatic browser opening, and enables API auth when the token is supplied. Never expose an unauthenticated FCC instance publicly. No domain or published port is needed for internal traffic.
 5. Deploy. In the FCC console, run `curl -fsS http://127.0.0.1:8082/health`. For model discovery with auth, use `curl -fsS -H "Authorization: Bearer $FCC_PROXY_TOKEN" 'http://127.0.0.1:8082/v1/models?view=messages'`.
 6. From Paperclip, use the FCC service's EasyPanel internal DNS name (typically `<project>_fcc` for an App service) and port `8082`. Verify from the Paperclip console with `curl -fsS http://<project>_fcc:8082/health`. Use the actual internal hostname displayed by EasyPanel. Set `ANTHROPIC_BASE_URL=http://<project>_fcc:8082`, `ANTHROPIC_AUTH_TOKEN` to the configured gateway token (or `fcc-local` without auth), and the Claude environment settings in the combined Compose example. Remove competing `ANTHROPIC_API_KEY` settings. Never set the NVIDIA key in Paperclip.
@@ -14,6 +14,23 @@ This guide supports a standalone FCC App service or the combined Paperclip + FCC
 For a standalone Compose deployment instead, use build path `/deploy`, compose file `fcc-only.yml`, enable `.env` creation and set the same FCC variables. Verify the network reachability from Paperclip; separate Compose projects need a shared network or an appropriate internal route.
 
 The upstream `fcc-claude` wrapper manages a local proxy and is not a remote launcher. For a separate FCC service, the Paperclip Claude Code client connects to FCC's Anthropic-compatible API using its base URL. If Paperclip uses a managed AI connection instead of host environment routing, configure that connection to use the FCC gateway and avoid mixing credentials in project `.claude/settings.json`.
+
+## Troubleshooting replacement startup
+
+FCC's `server.owner.lock` in the persistent config directory is an advisory lock held by the running FCC owner. Older FCC versions can report port-in-use even when the conflict is this lock, not a socket. Separate Swarm tasks normally have separate network namespaces, but can share the volume. Inspect the update/rollback order and task history on the Swarm manager:
+
+```bash
+docker service inspect <fcc-service> --format '{{json .Spec.UpdateConfig}} {{json .Spec.RollbackConfig}} {{json .Spec.TaskTemplate.ContainerSpec.StopGracePeriod}}'
+docker service ps --no-trunc <fcc-service>
+```
+
+If the live service uses start-first, configure stop-first in EasyPanel (or apply the equivalent Swarm settings during an approved maintenance window, then verify EasyPanel preserves them):
+
+```bash
+docker service update --update-order stop-first --rollback-order stop-first --stop-grace-period 90s <fcc-service>
+```
+
+This can restart the service and briefly interrupt requests. Never delete lock files, the persistent volume, or kill unrelated processes to force a replacement. The container's bounded owner wait tolerates a short overlap but is not a substitute for stop-first: a health-gated start-first rollout can wait on itself. Inspect the actual running image, health and authenticated model endpoint after the update. Do not change the port or credentials as a workaround.
 
 ## Combined Compose deployment
 

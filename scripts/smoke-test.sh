@@ -8,6 +8,7 @@ EXPECTED_VERSION="${FCC_VERSION_EXPECTED:-}"
 DEFAULT_MODEL="nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b"
 MODELS_URL='http://127.0.0.1:8082/v1/models?view=messages'
 CONTAINER=""
+REPLACEMENT=""
 TOKEN=0123456789abcdef0123456789abcdef
 AUTH_ARGS=()
 if [[ "${FCC_SMOKE_AUTH:-true}" == "true" ]]; then
@@ -29,6 +30,9 @@ fail() {
 }
 
 cleanup() {
+  if [[ -n "${REPLACEMENT}" ]]; then
+    docker rm -fv "${REPLACEMENT}" >/dev/null 2>&1 || true
+  fi
   if [[ -n "${CONTAINER}" ]]; then
     docker rm -fv "${CONTAINER}" >/dev/null 2>&1 || true
   fi
@@ -134,6 +138,43 @@ if [[ -n "${TOKEN}" ]]; then
     sleep 2
   done
   [[ "${ready}" == 1 ]] || fail "Authenticated proxy did not recover after restart"
+  log "Testing overlapping replacement against the same config volume"
+  volume="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/root/.fcc"}}{{.Name}}{{end}}{{end}}' "${CONTAINER}")"
+  [[ -n "${volume}" ]] || fail "could not identify persisted configuration volume"
+  REPLACEMENT="${CONTAINER}-replacement"
+  docker run -d --name "${REPLACEMENT}" \
+    -e HOST=0.0.0.0 -e PORT=8082 -e FCC_OPEN_BROWSER=false \
+    -e FCC_PROXY_TOKEN="${TOKEN}" -e NVIDIA_NIM_API_KEY=smoke-test-placeholder \
+    -e MODEL="${MODEL_TO_TEST}" -v "${volume}:/root/.fcc" "${IMAGE}" >/dev/null
+  waiting=0
+  for ((attempt = 0; attempt < 20; attempt++)); do
+    docker inspect -f '{{.State.Running}}' "${REPLACEMENT}" | grep -qx true || fail "replacement exited while previous owner was active"
+    if docker logs "${REPLACEMENT}" 2>&1 | grep -F 'Waiting up to 60 seconds for the previous FCC configuration owner' >/dev/null; then
+      waiting=1
+      break
+    fi
+    sleep 1
+  done
+  [[ "${waiting}" == 1 ]] || fail "replacement did not report configuration ownership wait"
+  if docker exec "${REPLACEMENT}" curl -fsS --max-time 2 http://127.0.0.1:8082/health >/dev/null 2>&1; then
+    fail "replacement served traffic before the previous owner stopped"
+  fi
+  docker exec "${CONTAINER}" curl -fsS "${AUTH_ARGS[@]}" "${MODELS_URL}" >/dev/null || fail "previous owner stopped serving during handover"
+  docker stop --time 45 "${CONTAINER}" >/dev/null || fail "previous owner failed to stop"
+  [[ "$(docker inspect -f '{{.State.ExitCode}}' "${CONTAINER}")" != 137 ]] || fail "previous owner required SIGKILL"
+  ready=0
+  for ((attempt = 0; attempt < 60; attempt++)); do
+    docker inspect -f '{{.State.Running}}' "${REPLACEMENT}" | grep -qx true || fail "replacement exited after previous owner stopped"
+    if docker exec "${REPLACEMENT}" curl -fsS "${AUTH_ARGS[@]}" "${MODELS_URL}" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  [[ "${ready}" == 1 ]] || fail "replacement did not acquire released ownership"
+  if docker logs "${REPLACEMENT}" 2>&1 | grep -E 'port 8082 is already in use|still owns this configuration' >/dev/null; then
+    fail "replacement reported unexpected ownership/bind error"
+  fi
 fi
 
 bash "$(dirname "$0")/smoke-nim-route.sh" "${IMAGE}" || fail "NVIDIA reverse-proxy request smoke test failed"
